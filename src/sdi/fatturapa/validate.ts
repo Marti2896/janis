@@ -5,7 +5,7 @@ import { validateXML } from "xmllint-wasm";
 import type { FieldError, ValidationResult } from "./types.ts";
 
 const XSD_DIR = path.join(process.cwd(), "src/sdi/fatturapa/xsd");
-const SCHEMA_NAME = "Schema_del_file_xml_FatturaPA_v1.2.2.xsd";
+const SCHEMA_NAME = "Schema_VFPA12_v1.2.4.xsd";
 const DSIG_NAME = "xmldsig-core-schema.xsd";
 
 let cache: { schema: string; dsig: string } | null = null;
