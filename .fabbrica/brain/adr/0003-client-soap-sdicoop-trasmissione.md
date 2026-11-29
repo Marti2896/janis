@@ -13,3 +13,10 @@ Stato: accettata (run #405)
 
 ## Aggiornamento (run #405, implementazione)
 Struttura in `src/sdi/client/`: `soap.ts` (`riceviFile`: busta SOAP 1.1, fetch, parsing risposta), `retry.ts` (backoff esponenziale con jitter), `emit.ts` (`emitInvoice` e `repairInvoice`), `repo.ts` (interfaccia `InvoiceRepo` iniettata). L'implementazione Postgres è `src/server/invoice-repo.ts` (`createInvoiceRepo(pool)`). La transizione a `sending` parte da `signed` (non `ready`): gli stati reali sono quelli della migrazione 0002.
+
+## Aggiornamento (mutua TLS, test di interoperabilità WST)
+- Mutua TLS in `src/sdi/client/mtls.ts`: `https.Agent` con cert/key/ca letti a runtime dai percorsi in `SDI_CLIENT_CERT_PATH`, `SDI_CLIENT_KEY_PATH`, `SDI_CA_CERT_PATH` (lista separata da virgole). Il fetch nativo (undici) non accetta un `https.Agent` e `undici` non è una dipendenza: si usa un piccolo fetch su `node:https` (`createMtlsFetch`). I `.cer` DER del kit vengono convertiti in PEM.
+- `riceviFile` usa la mTLS quando `cfg.tls` è presente e non è iniettato un `fetch`; `invoice-service` la attiva da env. File illeggibili = `send_error` `TLS_CONFIG`.
+- Il certificato server di `testservizi.fatturapa.it` è firmato da "CA Agenzia delle Entrate" (`caentrate.cer`), non da `CAEntratetest.cer`: in `SDI_CA_CERT_PATH` vanno messe entrambe.
+- Endpoint di test di default (solo script WST): `https://testservizi.fatturapa.it/services/SdIRiceviFile`, DA VERIFICARE. L'app continua a usare `SDI_DEMO_TRASMISSIONE_URL`/canale (vuoto = fattura in coda).
+- Script manuale `npm run sdi:wst` per WST01-WST04, guida in `README_TEST_INTEROPERABILITA.md`.
