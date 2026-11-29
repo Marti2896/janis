@@ -47,6 +47,13 @@ describe("buildFatturaXml", () => {
     expect((await validateFatturaXml(r.xml)).ok).toBe(true);
   });
 
+  it("schema v1.2.4: accetta i nuovi regimi fiscali RF20 e RF21", async () => {
+    for (const regimeFiscale of ["RF20", "RF21"]) {
+      const r = await buildFatturaXml(model({ cedente: { ...model().cedente, regimeFiscale } }));
+      expect(r.ok, regimeFiscale).toBe(true);
+    }
+  });
+
   it("split payment (S) valido, pagamento al netto dell'IVA", async () => {
     const r = await buildFatturaXml(
       model({ righe: [{ descrizione: "Servizio PA", prezzoUnitarioCents: 10000, aliquotaBp: 2200, esigibilita: "S" }] }),
