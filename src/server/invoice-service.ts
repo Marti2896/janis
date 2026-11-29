@@ -3,6 +3,7 @@ import type pg from "pg";
 import { buildFatturaXml } from "../sdi/fatturapa/build.ts";
 import type { FatturaModel, RigaFattura } from "../sdi/fatturapa/types.ts";
 import { emitInvoice } from "../sdi/client/emit.ts";
+import { mtlsFromEnv } from "../sdi/client/mtls.ts";
 import { signCadesBes, p7mName } from "../sdi/sign/cades.ts";
 import { generateTestCert } from "../sdi/sign/test-cert.ts";
 import type { TestCert } from "../sdi/sign/test-cert.ts";
@@ -648,7 +649,7 @@ export async function createAndSendInvoice(scope: Scope, input: NewInvoiceInput,
     { invoiceId, nomeFile, p7m },
     {
       repo: createInvoiceRepo(db),
-      cfg: { sdiEnv: settings.environment, trasmissioneUrl: settings.endpoint, retry: retryFromEnv(), ...(opts.fetch ? { fetch: opts.fetch } : {}) },
+      cfg: { sdiEnv: settings.environment, trasmissioneUrl: settings.endpoint, retry: retryFromEnv(), tls: mtlsFromEnv(), ...(opts.fetch ? { fetch: opts.fetch } : {}) },
     },
   );
   const s = await db.query("select status from invoices where id = $1", [invoiceId]);

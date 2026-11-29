@@ -1,4 +1,13 @@
+import { createMtlsAgent, createMtlsFetch, type HttpsRequestFn, type MtlsPaths } from "./mtls.ts";
 import { DEFAULT_RETRY, withRetry, type RetryConfig } from "./retry.ts";
+
+/**
+ * Endpoint SDICoop Trasmissione (SdIRiceviFile) dell'ambiente di TEST.
+ * DA VERIFICARE sulle Specifiche tecniche SDICoop / portale di accreditamento:
+ * host dal certificato server del kit (CN=testservizi.fatturapa.it), path dal
+ * nome del servizio nel WSDL SdIRiceviFile_v1.0. Sovrascrivibile con SDI_DEMO_TRASMISSIONE_URL.
+ */
+export const SDI_DEMO_TRASMISSIONE_URL_DEFAULT = "https://testservizi.fatturapa.it/services/SdIRiceviFile";
 
 export interface SoapClientConfig {
   sdiEnv: "demo" | "production";
@@ -7,6 +16,12 @@ export interface SoapClientConfig {
   timeoutMs?: number;
   /** Punto di estensione: fetch iniettabile (mock, mutua TLS via dispatcher). */
   fetch?: typeof fetch;
+  /** Mutua TLS: percorsi di certificato client, chiave e CA (da env). Ignorato se `fetch` e' iniettato. */
+  tls?: MtlsPaths;
+  /** Solo test: sostituisce node:https.request sotto l'Agent mTLS. */
+  httpsRequest?: HttpsRequestFn;
+  /** Diagnostica: chiamata con l'errore di rete/TLS di ogni tentativo fallito (l'esito resta send_unknown). */
+  onNetworkError?: (err: unknown) => void;
   sleep?: (ms: number) => Promise<void>;
   random?: () => number;
 }
@@ -62,7 +77,14 @@ export async function riceviFile(
   if (!cfg.trasmissioneUrl) {
     return { status: "send_error", codice: "CONFIG", messaggio: "sdi.trasmissioneUrl non configurato" };
   }
-  const doFetch = cfg.fetch ?? fetch;
+  let doFetch: typeof fetch = cfg.fetch ?? fetch;
+  if (!cfg.fetch && cfg.tls) {
+    try {
+      doFetch = createMtlsFetch(createMtlsAgent(cfg.tls), cfg.httpsRequest);
+    } catch (err) {
+      return { status: "send_error", codice: "TLS_CONFIG", messaggio: (err as Error).message };
+    }
+  }
   const body = buildEnvelope(input.nomeFile, input.p7m);
 
   const attempt = async (): Promise<Attempt> => {
@@ -76,7 +98,8 @@ export async function riceviFile(
         signal: AbortSignal.timeout(cfg.timeoutMs ?? 30000),
       });
       text = await res.text();
-    } catch {
+    } catch (err) {
+      cfg.onNetworkError?.(err);
       return { kind: "retry" };
     }
     if (res.status >= 500 && !/<(?:[\w-]+:)?Fault[\s>]/.test(text)) return { kind: "retry" };
