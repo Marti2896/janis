@@ -333,12 +333,16 @@ export function soapFault(message: string): string {
 
 export const RICEZIONE_PATH = "/sdi/ricezione/trasmissione-fatture";
 
-/** Registra (una sola volta) il parser per i body SOAP text/xml. */
+/** Registra (una sola volta) il parser per i body SOAP. Lo SdI puo' usare un
+ * Content-Type leggermente diverso da "text/xml" (es. con parametri di boundary,
+ * o application/xml), quindi si usa un parser di riserva "*" che tratta come
+ * stringa qualunque content-type non gia' gestito da Fastify. */
 export function ensureXmlParser(app: FastifyInstance): void {
   if (app.hasContentTypeParser("text/xml")) return;
-  app.addContentTypeParser(["text/xml", "application/soap+xml"], { parseAs: "string" }, (_req, body, done) =>
+  app.addContentTypeParser(["text/xml", "application/soap+xml", "application/xml"], { parseAs: "string" }, (_req, body, done) =>
     done(null, body),
   );
+  app.addContentTypeParser("*", { parseAs: "string" }, (_req, body, done) => done(null, body));
 }
 
 /** Registra il parser text/xml e la rotta di ricezione. Con sdiEnv production risponde sempre Fault senza toccare il DB. */
@@ -362,7 +366,15 @@ export function registerSdiReceiver(app: FastifyInstance, deps: { pool: pg.Pool;
         await deps.pool
           .query(
             `insert into audit_log (event, entity, entity_id, detail) values ('notification.rejected', 'sdi_notification', $1, $2)`,
-            [err.operation ?? "", JSON.stringify({ motivo: err.message })],
+            [
+              err.operation ?? "",
+              JSON.stringify({
+                motivo: err.message,
+                contentType: req.headers["content-type"] ?? null,
+                bodyLength: typeof req.body === "string" ? req.body.length : null,
+                bodyPreview: typeof req.body === "string" ? req.body.slice(0, 300) : null,
+              }),
+            ],
           )
           .catch(() => {});
         return fault(reply, err.message);
