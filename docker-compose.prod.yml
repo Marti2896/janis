@@ -13,6 +13,18 @@ services:
       - LOG_LEVEL=info
     ports:
       - "3000"
+    labels:
+      - "traefik.enable=true"
+      # Rotta dedicata per la ricezione SDI: il server API (Fastify, porta 4000)
+      # non e' esposto di default da Coolify (che instrada tutto verso il web
+      # Next.js sulla 3000). Priorita' alta per vincere sulla regola generica "/".
+      - "traefik.http.routers.janis-sdi-https.rule=Host(`janis.borasites.it`) && PathPrefix(`/sdi`)"
+      - "traefik.http.routers.janis-sdi-https.entrypoints=https"
+      - "traefik.http.routers.janis-sdi-https.tls=true"
+      - "traefik.http.routers.janis-sdi-https.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.janis-sdi-https.priority=100"
+      - "traefik.http.routers.janis-sdi-https.service=janis-sdi-svc"
+      - "traefik.http.services.janis-sdi-svc.loadbalancer.server.port=4000"
     depends_on:
       postgres:
         condition: service_healthy
