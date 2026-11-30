@@ -5,10 +5,10 @@ import { buildFatturaXml } from "../sdi/fatturapa/build.ts";
 import type { FatturaModel } from "../sdi/fatturapa/types.ts";
 import { signCadesBes } from "../sdi/sign/cades.ts";
 import { generateTestCert } from "../sdi/sign/test-cert.ts";
-import { RICEZIONE_FATTURE_PATH, receiveInvoice, registerRicezioneFatture } from "./http/ricezione-fatture.ts";
+import { RICEZIONE_FATTURE_PATH, parseRiceviFatture, receiveInvoice, registerRicezioneFatture } from "./http/ricezione-fatture.ts";
 import { RICEZIONE_PATH, SoapFaultError, registerSdiReceiver } from "./notifications.ts";
 
-/** Consegna fattura (WSR01) sul canale SDICoop: busta fileSdIConMetadati, fileSdIAccoglienza o RiceviFatture. */
+/** Consegna fattura (WSR01) sul canale SDICoop: operazione RiceviFatture (elemento fileSdIConMetadati del WSDL). */
 
 const rnd = (n: number) => String(Math.floor(Math.random() * 10 ** n)).padStart(n, "0");
 const sede = { indirizzo: "Via Roma 1", cap: "00100", comune: "Roma", provincia: "RM", nazione: "IT" };
@@ -30,14 +30,25 @@ async function fattura(numero: string) {
   return r;
 }
 
-function busta(op: string, o: { sdiIdentifier?: string; nomeFile: string; bytes: Buffer }): string {
-  const ns = op === "fileSdIConMetadati" ? "http://www.fatturapa.gov.it/sdi/ws/ricezione/v1.0/types" : "http://www.fatturapa.gov.it/sdi/ws/trasmissione/v1.0/types";
+function busta(
+  op: string,
+  o: { sdiIdentifier?: string; nomeFile: string; bytes: Buffer; metadati?: { nome: string; bytes: Buffer } },
+): string {
+  const ns = "http://www.fatturapa.gov.it/sdi/ws/ricezione/v1.0/types";
+  const meta = o.metadati ? `<NomeFileMetadati>${o.metadati.nome}</NomeFileMetadati><Metadati>${o.metadati.bytes.toString("base64")}</Metadati>` : "";
   return (
     `<?xml version="1.0" encoding="UTF-8"?><soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/"><soapenv:Body>` +
     `<types:${op} xmlns:types="${ns}">${o.sdiIdentifier ? `<IdentificativoSdI>${o.sdiIdentifier}</IdentificativoSdI>` : ""}` +
-    `<NomeFile>${o.nomeFile}</NomeFile><File>${o.bytes.toString("base64")}</File></types:${op}></soapenv:Body></soapenv:Envelope>`
+    `<NomeFile>${o.nomeFile}</NomeFile><File>${o.bytes.toString("base64")}</File>${meta}</types:${op}></soapenv:Body></soapenv:Envelope>`
   );
 }
+
+const metadatiXml = (sdiId: string, nomeFile: string) =>
+  Buffer.from(
+    `<?xml version="1.0" encoding="UTF-8"?><types:FileMetadati xmlns:types="http://www.fatturapa.gov.it/sdi/messaggi/v1.0" versione="1.0">` +
+      `<IdentificativoSdI>${sdiId}</IdentificativoSdI><NomeFile>${nomeFile}</NomeFile><CodiceDestinatario>ABCDEFG</CodiceDestinatario>` +
+      `<Formato>FPR12</Formato><TentativiInvio>1</TentativiInvio><MessageId>1</MessageId></types:FileMetadati>`,
+  );
 
 /** Pool che fallisce se toccato: gli errori di firma/schema vanno rilevati prima del DB. */
 const untouchable = (() => {
@@ -73,7 +84,7 @@ describe("consegna fattura: controlli prima del DB", () => {
       method: "POST",
       url: RICEZIONE_PATH,
       headers: { "content-type": "text/xml" },
-      payload: busta("fileSdIAccoglienza", { nomeFile: f.nomeFile, bytes: Buffer.from(f.xml.replace(/<Numero>3<\/Numero>/, "")) }),
+      payload: busta("RiceviFatture", { sdiIdentifier: rnd(12), nomeFile: f.nomeFile, bytes: Buffer.from(f.xml.replace(/<Numero>3<\/Numero>/, "")) }),
     });
     expect(res.statusCode).toBe(500);
     expect(res.body).toMatch(/<faultstring>Fattura non valida/);
@@ -90,6 +101,33 @@ describe("consegna fattura: controlli prima del DB", () => {
     });
     expect(res.statusCode).toBe(500);
     expect(res.body).toMatch(/Operazione SdI non ancora supportata: OperazioneInventata/);
+  });
+
+  it("fileSdIAccoglienza (input di RiceviFile, lato trasmissione) non e' una consegna fattura", async () => {
+    const app = Fastify();
+    registerSdiReceiver(app, { pool: untouchable, sdiEnv: "demo" });
+    const f = await fattura("4");
+    const res = await app.inject({
+      method: "POST",
+      url: RICEZIONE_PATH,
+      headers: { "content-type": "text/xml" },
+      payload: busta("fileSdIAccoglienza", { nomeFile: f.nomeFile, bytes: Buffer.from(f.xml) }),
+    });
+    expect(res.statusCode).toBe(500);
+    expect(res.body).toMatch(/non ancora supportata: fileSdIAccoglienza/);
+  });
+
+  it("RiceviFatture senza IdentificativoSdI: Fault", async () => {
+    const f = await fattura("5");
+    await expect(receiveInvoice(untouchable, busta("RiceviFatture", { nomeFile: f.nomeFile, bytes: Buffer.from(f.xml) }))).rejects.toThrow(/RiceviFatture incompleta/);
+  });
+
+  it("parseRiceviFatture legge anche NomeFileMetadati e Metadati", () => {
+    const meta = metadatiXml("123", "IT1_abc.xml");
+    const r = parseRiceviFatture(busta("RiceviFatture", { sdiIdentifier: "123", nomeFile: "IT1_abc.xml", bytes: Buffer.from("<x/>"), metadati: { nome: "IT1_abc_MT_001.xml", bytes: meta } }));
+    expect(r.metadati?.fileName).toBe("IT1_abc_MT_001.xml");
+    expect(Buffer.compare(r.metadati!.bytes, meta)).toBe(0);
+    expect(parseRiceviFatture(busta("riceviFatture", { sdiIdentifier: "1", nomeFile: "a.xml", bytes: Buffer.from("<x/>") })).metadati).toBeNull();
   });
 });
 
@@ -134,11 +172,19 @@ describe.skipIf(!dbReady)("consegna fattura (WSR01) con salvataggio", () => {
     expect(Buffer.compare(row.original_bytes, p7m)).toBe(0);
   });
 
-  it("fileSdIAccoglienza senza IdentificativoSdI: identificata dal NomeFile", async () => {
+  it("RiceviFatture con metadati: fattura e file metadati salvati, risposta SOAP ER01", async () => {
     const f = await fattura("12");
-    const res = await post(RICEZIONE_PATH, busta("fileSdIAccoglienza", { nomeFile: f.nomeFile, bytes: Buffer.from(f.xml) }));
+    const sdiId = rnd(12);
+    const meta = metadatiXml(sdiId, f.nomeFile);
+    const res = await post(
+      RICEZIONE_FATTURE_PATH,
+      busta("RiceviFatture", { sdiIdentifier: sdiId, nomeFile: f.nomeFile, bytes: Buffer.from(f.xml), metadati: { nome: "IT_MT_001.xml", bytes: meta } }),
+    );
     expect(res.statusCode).toBe(200);
-    expect((await pool.query("select 1 from received_invoices where sdi_identifier = $1", [f.nomeFile])).rowCount).toBe(1);
+    expect(res.body).toMatch(/<types:rispostaRiceviFatture[^>]*><Esito>ER01<\/Esito>/);
+    const row = (await pool.query("select metadati_file_name, metadati_bytes from received_invoices where sdi_identifier = $1", [sdiId])).rows[0];
+    expect(row.metadati_file_name).toBe("IT_MT_001.xml");
+    expect(Buffer.compare(row.metadati_bytes, meta)).toBe(0);
   });
 
   it("XML non valido: nessuna fattura salvata e rifiuto in audit_log", async () => {

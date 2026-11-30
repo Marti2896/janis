@@ -148,7 +148,7 @@ async function backfillSummary(db: Pick<pg.Pool, "query">): Promise<void> {
 /** Salva la fattura passiva con file originale e hash. Idempotente per IdentificativoSdI. */
 export async function storeReceivedInvoice(
   pool: pg.Pool,
-  input: { sdiIdentifier: string; fileName: string; bytes: Buffer },
+  input: { sdiIdentifier: string; fileName: string; bytes: Buffer; metadati?: { fileName: string | null; bytes: Buffer } | null },
 ): Promise<StoreReceivedResult> {
   const { kind, meta } = extractReceivedMeta(input.fileName, input.bytes);
   const sha256 = createHash("sha256").update(input.bytes).digest("hex");
@@ -161,8 +161,8 @@ export async function storeReceivedInvoice(
       `insert into received_invoices
          (tenant_id, sdi_identifier, file_name, file_kind, original_bytes, sha256, cedente_denominazione, cedente_piva,
           cedente_cf, cessionario_piva, cessionario_cf, numero, data, importo_cents, stato,
-          cessionario_denominazione, documenti_count, importo_totale_cents, numeri)
-       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
+          cessionario_denominazione, documenti_count, importo_totale_cents, numeri, metadati_file_name, metadati_bytes)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)
        on conflict (sdi_identifier) do nothing returning id`,
       [
         tenantId,
@@ -184,6 +184,8 @@ export async function storeReceivedInvoice(
         summary?.documenti ?? 1,
         summary?.importoTotaleCents ?? null,
         summary?.numeri ?? null,
+        input.metadati?.fileName ?? null,
+        input.metadati?.bytes ?? null,
       ],
     );
     if (ins.rowCount === 0) {

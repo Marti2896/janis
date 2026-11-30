@@ -159,22 +159,36 @@ Lo script fa **un solo tentativo** (nessun retry automatico), per non rischiare 
 
 ### 5.1 Dove arriva la fattura
 
-SdI consegna le fatture con l'operazione `RiceviFatture` del servizio **RicezioneFatture** (busta SOAP `fileSdIConMetadati`: `IdentificativoSdI`, `NomeFile`, `File` in base64, metadati). Janis la accetta su **entrambi** gli endpoint, quindi funziona qualunque dei due sia stato registrato sul portale per la ricezione:
+SdI consegna le fatture con l'operazione **`RiceviFatture`** del servizio **RicezioneFatture** (`RicezioneFatture_v1.0.wsdl`). La request contiene `IdentificativoSdI`, `NomeFile`, `File` (fattura `.xml` o `.xml.p7m` in base64) e il file metadati (`NomeFileMetadati` + `Metadati`, base64). Janis la accetta su **entrambi** gli endpoint, quindi funziona qualunque dei due sia stato registrato sul portale per la ricezione:
 
 | Endpoint | Note |
 |---|---|
 | `/sdi/ricezione/ricezione-fatture` | endpoint dedicato al servizio RicezioneFatture (consigliato) |
 | `/sdi/ricezione/trasmissione-fatture` | endpoint delle notifiche; riconosce anche la consegna di una fattura |
 
-Sono accettate le buste `fileSdIConMetadati`, `RiceviFatture` e, per tolleranza, `fileSdIAccoglienza` (senza `IdentificativoSdI` la fattura viene identificata dal `NomeFile`).
+Nel Body SOAP sono riconosciuti `RiceviFatture` (anche `riceviFatture`) e `fileSdIConMetadati`, l'elemento di input definito dal WSDL. `IdentificativoSdI` è obbligatorio.
+
+> `fileSdIAccoglienza` **non** è una consegna di fattura: è l'input dell'operazione `RiceviFile` di SdI, che chiamiamo noi quando trasmettiamo. Se arriva sugli endpoint di ricezione, la risposta è un Fault.
 
 Cosa fa Janis alla ricezione:
 
 1. se il file è `.p7m` verifica la firma CAdES-BES ed estrae l'XML;
 2. valida l'XML con lo schema FatturaPA v1.2.4;
-3. salva il file originale (byte per byte, con SHA-256) in `received_invoices` e lo assegna all'account con la stessa P.IVA (o codice fiscale) del cessionario; se nessun account corrisponde resta "non assegnata" (visibile all'admin);
+3. salva il file originale (byte per byte, con SHA-256) in `received_invoices`, insieme al file metadati se presente (`metadati_file_name`, `metadati_bytes`), e lo assegna all'account con la stessa P.IVA (o codice fiscale) del cessionario; se nessun account corrisponde resta "non assegnata" (visibile all'admin);
 4. scrive `received_invoice.stored` in `audit_log`;
-5. risponde a SdI `<Esito>ER01</Esito>` (fattura ricevuta).
+5. risponde a SdI con la response prevista dal WSDL, `rispostaRiceviFatture` con `<Esito>ER01</Esito>` (fattura ricevuta).
+
+### Risposte alle notifiche (operazioni one-way)
+
+Le operazioni di **TrasmissioneFatture** (`RicevutaConsegna`, `NotificaMancataConsegna`, `NotificaScarto`, `NotificaEsito`, `NotificaDecorrenzaTermini`, `AttestazioneTrasmissioneFattura`) e la `NotificaDecorrenzaTermini` di RicezioneFatture "non prevedono Response SOAP". Janis risponde **HTTP 200 con corpo vuoto**, senza busta SOAP. In caso di errore risponde con un SOAP Fault (HTTP 500).
+
+L'elemento nel Body è riconosciuto sia con l'iniziale maiuscola (`RicevutaConsegna`) sia minuscola (`ricevutaConsegna`).
+
+**AttestazioneTrasmissioneFattura** (tipo `AT`, solo flusso PA/FPA12) viene salvata in `sdi_notifications` e porta la fattura in "non consegnata", con la causale "Attestazione di avvenuta trasmissione con impossibilita' di recapito". Lo schema locale `MessaggiTypes_v1.0.xsd` non contiene questo messaggio, quindi Janis non lo valida con l'XSD. Controlla però che ci siano `IdentificativoSdI`, `NomeFile` e `MessageId`. È accettato anche il nome v1.0 dello stesso messaggio, `NotificaFileNonRecapitabile`.
+
+```sql
+select type, sdi_identifier, nome_file, destinatario, received_at from sdi_notifications where type = 'AT' order by received_at desc limit 10;
+```
 
 Se la firma non è valida, l'XML non rispetta lo schema o lo stesso `IdentificativoSdI` è già stato ricevuto, risponde con un **SOAP Fault** e scrive `received_invoice.rejected` in `audit_log` con il motivo.
 

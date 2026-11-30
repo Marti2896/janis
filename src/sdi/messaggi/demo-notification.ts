@@ -12,7 +12,7 @@ import { generateTestCert, type TestCert } from "../sign/test-cert.ts";
 const NS_MSG = "http://www.fatturapa.gov.it/sdi/messaggi/v1.0";
 const NS_DS = "http://www.w3.org/2000/09/xmldsig#";
 
-export type DemoNotificationType = "RC" | "NS" | "MC" | "NE" | "DT" | "SE";
+export type DemoNotificationType = "RC" | "NS" | "MC" | "NE" | "DT" | "SE" | "AT";
 
 /** Nome dell'elemento radice (coincide con l'operazione SOAP). */
 export const ROOT_BY_TYPE: Record<DemoNotificationType, string> = {
@@ -22,6 +22,7 @@ export const ROOT_BY_TYPE: Record<DemoNotificationType, string> = {
   NE: "NotificaEsito",
   DT: "NotificaDecorrenzaTermini",
   SE: "ScartoEsitoCommittente",
+  AT: "AttestazioneTrasmissioneFattura",
 };
 
 export interface DemoError {
@@ -37,7 +38,7 @@ export interface DemoNotificationOptions {
   dataOraRicezione?: string;
   /** Solo RC. */
   dataOraConsegna?: string;
-  /** Solo RC: codice destinatario di 6 caratteri [A-Z0-9]. */
+  /** Solo RC e AT: codice destinatario di 6 caratteri [A-Z0-9]. */
   destinatarioCodice?: string;
   /** Solo NS; se vuoto ne viene inserito uno di esempio. */
   errori?: DemoError[];
@@ -109,6 +110,13 @@ export function buildDemoNotificationXml(o: DemoNotificationOptions): string {
       break;
     case "DT":
       body = `${id}${nome}${el("Descrizione", o.descrizione ?? "Decorrenza dei termini")}${msgId}`;
+      break;
+    case "AT":
+      // Struttura di MessaggiTypes v1.1 (non presente nello schema v1.0 locale, quindi non validata via XSD).
+      body =
+        `${id}${nome}<DataOraRicezione>${ricezione}</DataOraRicezione>` +
+        `<Destinatario><Codice>${o.destinatarioCodice ?? "UFE7RT"}</Codice><Descrizione>PA di prova</Descrizione></Destinatario>${msgId}` +
+        `<HashFileOriginale>${createHash("sha256").update(o.nomeFile).digest("hex")}</HashFileOriginale>`;
       break;
     case "SE":
       body = `${id}<Scarto>${o.esito === "EN01" ? "EN01" : "EN00"}</Scarto>${msgId}`;

@@ -3,12 +3,13 @@ import type { FastifyInstance, FastifyReply } from "fastify";
 import type pg from "pg";
 import {
   SoapFaultError,
+  canonicalOperation,
   ensureXmlParser,
   isNotificationOperation,
   parseNotification,
   processNotification,
+  sendOneWayAck,
   soapFault,
-  soapOk,
   soapOperation,
 } from "../notifications.ts";
 import { validateFatturaXml } from "../../sdi/fatturapa/validate.ts";
@@ -22,19 +23,27 @@ const parser = new XMLParser({ removeNSPrefix: true, parseTagValue: false, trimV
 const text = (v: unknown): string | null => (typeof v === "string" && v !== "" ? v : typeof v === "number" ? String(v) : null);
 
 /**
- * Elementi SOAP con cui SdI consegna una fattura al destinatario.
- * - fileSdIConMetadati: elemento del WSDL RicezioneFatture_v1.0 (operazione RiceviFatture), quello che SdI invia davvero.
- * - RiceviFatture: nome dell'operazione, usato dalle buste demo e da alcuni client.
- * - fileSdIAccoglienza: stessa struttura usata in trasmissione; accettato per tolleranza (senza IdentificativoSdI si usa il NomeFile).
+ * Consegna di una fattura al destinatario: operazione RiceviFatture del servizio RicezioneFatture
+ * (RicezioneFatture_v1.0.wsdl). Nel Body puo' comparire il nome dell'operazione (RiceviFatture, anche con
+ * l'iniziale minuscola) o l'elemento di input del WSDL, fileSdIConMetadati.
+ * NB: fileSdIAccoglienza NON e' una consegna: e' l'input di RiceviFile, che chiamiamo noi quando trasmettiamo.
  */
-const INVOICE_DELIVERY_OPS = new Set(["fileSdIConMetadati", "RiceviFatture", "fileSdIAccoglienza"]);
+const INVOICE_DELIVERY_OPS = new Set(["RiceviFatture", "riceviFatture", "fileSdIConMetadati"]);
 
 export function isInvoiceDelivery(op: string): boolean {
   return INVOICE_DELIVERY_OPS.has(op);
 }
 
-/** Legge IdentificativoSdI, NomeFile e File (base64) dalla busta di consegna fattura (vedi INVOICE_DELIVERY_OPS). */
-export function parseRiceviFatture(soapXml: string): { sdiIdentifier: string; fileName: string; bytes: Buffer } {
+export interface RiceviFattureInput {
+  sdiIdentifier: string;
+  fileName: string;
+  bytes: Buffer;
+  /** File metadati (NomeFileMetadati + Metadati base64), se presente nella busta. */
+  metadati: { fileName: string | null; bytes: Buffer } | null;
+}
+
+/** Legge IdentificativoSdI, NomeFile, File e i metadati (NomeFileMetadati, Metadati) dalla busta RiceviFatture. */
+export function parseRiceviFatture(soapXml: string): RiceviFattureInput {
   let node: Record<string, unknown> | undefined;
   let op = "RiceviFatture";
   try {
@@ -45,12 +54,15 @@ export function parseRiceviFatture(soapXml: string): { sdiIdentifier: string; fi
     throw new SoapFaultError("XML malformato");
   }
   const fileName = text(node?.NomeFile);
-  const sdiIdentifier = text(node?.IdentificativoSdI) ?? (op === "fileSdIAccoglienza" ? fileName : null);
+  const sdiIdentifier = text(node?.IdentificativoSdI);
   const b64 = text(node?.File);
-  if (!sdiIdentifier || !fileName || !b64) throw new SoapFaultError("fileSdIConMetadati incompleto", op);
+  if (!sdiIdentifier || !fileName || !b64) throw new SoapFaultError("RiceviFatture incompleta (IdentificativoSdI, NomeFile, File)", op);
   const bytes = Buffer.from(b64, "base64");
   if (bytes.length === 0) throw new SoapFaultError("File vuoto", op);
-  return { sdiIdentifier, fileName, bytes };
+  const metaB64 = text(node?.Metadati);
+  const metaBytes = metaB64 ? Buffer.from(metaB64, "base64") : null;
+  const metadati = metaBytes && metaBytes.length > 0 ? { fileName: text(node?.NomeFileMetadati), bytes: metaBytes } : null;
+  return { sdiIdentifier, fileName, bytes, metadati };
 }
 
 /**
@@ -90,8 +102,9 @@ export function registerRicezioneFatture(app: FastifyInstance, deps: { pool: pg.
     if (deps.sdiEnv === "production") return fault(reply, "Ricezione fatture non abilitata in production");
     const body = typeof req.body === "string" ? req.body : "";
     try {
-      const op = soapOperation(body);
-      if (isInvoiceDelivery(op)) {
+      const bodyElement = soapOperation(body);
+      const op = canonicalOperation(bodyElement);
+      if (isInvoiceDelivery(bodyElement)) {
         const r = await receiveInvoice(deps.pool, body);
         req.log.info({ result: r.result, receivedId: r.id, assigned: r.tenantId !== null }, "fattura passiva elaborata");
         return reply.code(200).type("text/xml; charset=utf-8").send(soapRispostaRiceviFatture);
@@ -99,11 +112,12 @@ export function registerRicezioneFatture(app: FastifyInstance, deps: { pool: pg.
         const n = await parseNotification(body);
         const result = await processNotification(deps.pool, n);
         req.log.info({ result, type: n.type }, "notifica SdI elaborata");
+        // Operazione one-way: nessuna Response SOAP.
+        return sendOneWayAck(reply);
       } else {
         const hint = isNotificationOperation(op) ? "usare l'endpoint trasmissione-fatture" : "operazione non supportata";
-        throw new SoapFaultError(`Operazione SdI non supportata su RicezioneFatture: ${op} (${hint})`, op);
+        throw new SoapFaultError(`Operazione SdI non supportata su RicezioneFatture: ${bodyElement} (${hint})`, bodyElement);
       }
-      return reply.code(200).type("text/xml; charset=utf-8").send(soapOk);
     } catch (err) {
       if (err instanceof SoapFaultError) {
         await deps.pool
