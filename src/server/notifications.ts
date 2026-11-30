@@ -3,8 +3,9 @@ import { XMLParser } from "fast-xml-parser";
 import type { FastifyInstance } from "fastify";
 import type pg from "pg";
 import { validateMessaggioXml } from "../sdi/messaggi/validate.ts";
+import { isInvoiceDelivery, receiveInvoice, soapRispostaRiceviFatture } from "./http/ricezione-fatture.ts";
 
-export type NotificationType = "RC" | "NS" | "MC" | "NE" | "DT" | "SE";
+export type NotificationType = "RC" | "NS" | "MC" | "NE" | "DT" | "SE" | "AT";
 
 export interface SdiError {
   codice: string;
@@ -50,7 +51,32 @@ const OPERATIONS: Record<string, NotificationType> = {
   NotificaEsito: "NE",
   NotificaDecorrenzaTermini: "DT",
   ScartoEsitoCommittente: "SE",
+  AttestazioneTrasmissioneFattura: "AT",
 };
+
+/**
+ * Elemento radice ammesso per il messaggio interno (file base64), per tipo. Di norma coincide con l'operazione;
+ * per AT si accetta anche NotificaFileNonRecapitabile, nome dello stesso messaggio in MessaggiTypes v1.0.
+ */
+const INNER_ROOTS: Record<NotificationType, string[]> = {
+  RC: ["RicevutaConsegna"],
+  NS: ["NotificaScarto"],
+  MC: ["NotificaMancataConsegna"],
+  NE: ["NotificaEsito"],
+  DT: ["NotificaDecorrenzaTermini"],
+  SE: ["ScartoEsitoCommittente"],
+  AT: ["AttestazioneTrasmissioneFattura", "NotificaFileNonRecapitabile"],
+};
+
+/**
+ * Nome canonico dell'operazione: nel WSDL document/literal l'elemento del Body puo' avere l'iniziale minuscola
+ * (es. ricevutaConsegna); si accettano entrambe le forme.
+ */
+export function canonicalOperation(op: string): string {
+  if (op in OPERATIONS) return op;
+  const up = op.charAt(0).toUpperCase() + op.slice(1);
+  return up in OPERATIONS ? up : op;
+}
 
 const str = (v: unknown): string | null =>
   typeof v === "string" && v !== "" ? v : typeof v === "number" ? String(v) : null;
@@ -77,15 +103,16 @@ export function soapOperation(xml: string): string {
 }
 
 export function isNotificationOperation(op: string): boolean {
-  return op in OPERATIONS;
+  return canonicalOperation(op) in OPERATIONS;
 }
 
 export async function parseNotification(soapXml: string): Promise<ParsedNotification> {
-  const operation = soapOperation(soapXml);
+  const bodyElement = soapOperation(soapXml);
+  const operation = canonicalOperation(bodyElement);
   const type = OPERATIONS[operation];
-  if (!type) throw new SoapFaultError(`Operazione SdI non ancora supportata: ${operation}`, operation);
+  if (!type) throw new SoapFaultError(`Operazione SdI non ancora supportata: ${bodyElement}`, bodyElement);
 
-  const fileSdi = parseXml(soapXml).Envelope.Body[operation];
+  const fileSdi = parseXml(soapXml).Envelope.Body[bodyElement];
   const sdiIdentifier = str(fileSdi?.IdentificativoSdI);
   const fileB64 = str(fileSdi?.File);
   if (!sdiIdentifier || !fileB64) throw new SoapFaultError("fileSdI incompleto", operation);
@@ -93,13 +120,16 @@ export async function parseNotification(soapXml: string): Promise<ParsedNotifica
   const bytes = Buffer.from(fileB64, "base64");
   const innerXml = bytes.toString("utf8");
   const root = parseXml(innerXml);
+  const innerRoot = INNER_ROOTS[type].find((r) => root[r] !== undefined);
+  const msg = innerRoot ? root[innerRoot] : undefined;
+  if (!innerRoot || !msg || typeof msg !== "object") {
+    throw new SoapFaultError("Notifica interna incoerente con l'operazione", operation);
+  }
+  // Validazione XSD completa: MessaggiTypes v1.1 (anche AttestazioneTrasmissioneFattura), con ricaduta sulla v1.0
+  // per i messaggi nel formato vecchio (es. NotificaFileNonRecapitabile).
   const valid = await validateMessaggioXml(innerXml);
   if (!valid.ok) {
     throw new SoapFaultError(`Messaggio SdI non valido: ${valid.errors[0] ?? "errore XSD"}`, operation);
-  }
-  const msg = root[operation];
-  if (!msg || typeof msg !== "object") {
-    throw new SoapFaultError("Notifica interna incoerente con l'operazione", operation);
   }
   const nomeFile = str(msg.NomeFile) ?? str(fileSdi?.NomeFile) ?? (type === "SE" ? "" : null);
   if (nomeFile === null) throw new SoapFaultError("NomeFile assente", operation);
@@ -153,6 +183,7 @@ const ACCEPTED_FROM: Record<Exclude<NotificationType, "SE">, string[]> = {
   MC: ["sent", "send_unknown"],
   NE: ["delivered"],
   DT: ["delivered"],
+  AT: ["sent", "send_unknown", "not_delivered"],
 };
 
 function targetStatus(n: ParsedNotification): string | null {
@@ -167,6 +198,8 @@ function targetStatus(n: ParsedNotification): string | null {
       return "terms_expired";
     case "NE":
       return n.esito === "EC01" ? "accepted" : n.esito === "EC02" ? "refused" : null;
+    case "AT":
+      return "not_delivered";
     default:
       return null;
   }
@@ -186,6 +219,8 @@ function causaleFor(n: ParsedNotification): string {
       return `Decorrenza termini${n.descrizione ? `: ${n.descrizione}` : ""}`;
     case "SE":
       return `Scarto dell'esito committente ${n.esito ?? ""}`.trim();
+    case "AT":
+      return `Attestazione di avvenuta trasmissione con impossibilita' di recapito${n.destinatario ? ` (destinatario ${n.destinatario})` : ""}`;
   }
 }
 
@@ -323,12 +358,18 @@ export async function processNotification(pool: pg.Pool, n: ParsedNotification):
 
 const SOAP_NS = "http://schemas.xmlsoap.org/soap/envelope/";
 
+/** Busta SOAP vuota. Non va usata come risposta alle operazioni one-way (nessuna Response SOAP prevista). */
 export const soapOk = `<?xml version="1.0" encoding="UTF-8"?><soapenv:Envelope xmlns:soapenv="${SOAP_NS}"><soapenv:Body/></soapenv:Envelope>`;
 
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
 export function soapFault(message: string): string {
   return `<?xml version="1.0" encoding="UTF-8"?><soapenv:Envelope xmlns:soapenv="${SOAP_NS}"><soapenv:Body><soapenv:Fault><faultcode>soapenv:Server</faultcode><faultstring>${esc(message)}</faultstring></soapenv:Fault></soapenv:Body></soapenv:Envelope>`;
+}
+
+/** Esito di un'operazione one-way: HTTP 200 senza corpo (nessuna busta SOAP), come atteso dal client Axis2 di SdI. */
+export function sendOneWayAck(reply: import("fastify").FastifyReply) {
+  return reply.code(200).send();
 }
 
 export const RICEZIONE_PATH = "/sdi/ricezione/trasmissione-fatture";
@@ -356,17 +397,33 @@ export function registerSdiReceiver(app: FastifyInstance, deps: { pool: pg.Pool;
     if (deps.sdiEnv === "production") {
       return fault(reply, "Ricezione notifiche non abilitata in production");
     }
+    let invoiceDelivery = false;
     try {
-      const n = await parseNotification(typeof req.body === "string" ? req.body : "");
+      const body = typeof req.body === "string" ? req.body : "";
+      // Consegna di una fattura (WSR01): stessa logica del servizio RicezioneFatture, risposta Esito ER01.
+      try {
+        invoiceDelivery = isInvoiceDelivery(soapOperation(body));
+      } catch {
+        /* busta illeggibile: l'errore lo da parseNotification sotto, come prima */
+      }
+      if (invoiceDelivery) {
+        const r = await receiveInvoice(deps.pool, body);
+        req.log.info({ result: r.result, receivedId: r.id, assigned: r.tenantId !== null }, "fattura ricevuta su endpoint trasmissione-fatture");
+        return reply.code(200).type("text/xml; charset=utf-8").send(soapRispostaRiceviFatture);
+      }
+      const n = await parseNotification(body);
       const result = await processNotification(deps.pool, n);
       req.log.info({ result, type: n.type, sdiIdentifier: n.sdiIdentifier }, "notifica SdI elaborata");
-      return reply.code(200).type("text/xml; charset=utf-8").send(soapOk);
+      // Operazioni one-way di TrasmissioneFatture: "L'operazione non prevede Response SOAP".
+      return sendOneWayAck(reply);
     } catch (err) {
       if (err instanceof SoapFaultError) {
         await deps.pool
           .query(
-            `insert into audit_log (event, entity, entity_id, detail) values ('notification.rejected', 'sdi_notification', $1, $2)`,
+            `insert into audit_log (event, entity, entity_id, detail) values ($1, $2, $3, $4)`,
             [
+              invoiceDelivery ? "received_invoice.rejected" : "notification.rejected",
+              invoiceDelivery ? "received_invoice" : "sdi_notification",
               err.operation ?? "",
               JSON.stringify({
                 motivo: err.message,
