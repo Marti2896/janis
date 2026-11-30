@@ -3,7 +3,7 @@ import forge from "node-forge";
 import { generateTestCert, type TestCert } from "../sign/test-cert.ts";
 
 /**
- * Generatore unico di notifiche SdI di prova (RC, NS, MC, NE, DT, SE), conformi a MessaggiTypes_v1.0.xsd.
+ * Generatore unico di notifiche SdI di prova (RC, NS, MC, NE, DT, SE, AT), conformi a MessaggiTypes_v1.1.xsd.
  * Usato dai test Vitest e dallo script `npm run sdi:notifica-demo`. Solo demo e test:
  * la ds:Signature e strutturalmente valida ma firmata con un certificato self-signed
  * generato a runtime (ADR 0005). Nessuna chiave viene salvata.
@@ -112,7 +112,7 @@ export function buildDemoNotificationXml(o: DemoNotificationOptions): string {
       body = `${id}${nome}${el("Descrizione", o.descrizione ?? "Decorrenza dei termini")}${msgId}`;
       break;
     case "AT":
-      // Struttura di MessaggiTypes v1.1 (non presente nello schema v1.0 locale, quindi non validata via XSD).
+      // AttestazioneTrasmissioneFattura_Type di MessaggiTypes v1.1.
       body =
         `${id}${nome}<DataOraRicezione>${ricezione}</DataOraRicezione>` +
         `<Destinatario><Codice>${o.destinatarioCodice ?? "UFE7RT"}</Codice><Descrizione>PA di prova</Descrizione></Destinatario>${msgId}` +

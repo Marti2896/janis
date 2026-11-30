@@ -34,7 +34,24 @@ describe("parseNotification AT", () => {
     const soap = buildDemoNotificationSoap({ tipo: "AT", sdiIdentifier: "24", nomeFile: "f.xml" });
     const inner = Buffer.from(/<File>([^<]+)<\/File>/.exec(soap)![1], "base64").toString("utf8").replace(/<MessageId>[^<]*<\/MessageId>/, "");
     const broken = soap.replace(/<File>[^<]+<\/File>/, `<File>${Buffer.from(inner).toString("base64")}</File>`);
-    await expect(parseNotification(broken)).rejects.toThrow(/Attestazione di trasmissione incompleta/);
+    await expect(parseNotification(broken)).rejects.toThrow(/Messaggio SdI non valido/);
+  });
+
+  it("AT senza HashFileOriginale (obbligatorio in v1.1): rifiutata dalla validazione XSD", async () => {
+    const soap = buildDemoNotificationSoap({ tipo: "AT", sdiIdentifier: "25", nomeFile: "f.xml" });
+    const inner = Buffer.from(/<File>([^<]+)<\/File>/.exec(soap)![1], "base64").toString("utf8").replace(/<HashFileOriginale>[^<]*<\/HashFileOriginale>/, "");
+    const broken = soap.replace(/<File>[^<]+<\/File>/, `<File>${Buffer.from(inner).toString("base64")}</File>`);
+    await expect(parseNotification(broken)).rejects.toThrow(/Messaggio SdI non valido.*HashFileOriginale/);
+  });
+
+  it("AT con messaggio interno nel formato v1.0 (NotificaFileNonRecapitabile): accettata", async () => {
+    const soap = buildDemoNotificationSoap({ tipo: "AT", sdiIdentifier: "26", nomeFile: "f.xml" });
+    const inner = Buffer.from(/<File>([^<]+)<\/File>/.exec(soap)![1], "base64")
+      .toString("utf8")
+      .replaceAll("ns3:AttestazioneTrasmissioneFattura", "ns3:NotificaFileNonRecapitabile")
+      .replace(/<HashFileOriginale>[^<]*<\/HashFileOriginale>/, "");
+    const old = soap.replace(/<File>[^<]+<\/File>/, `<File>${Buffer.from(inner).toString("base64")}</File>`);
+    expect(await parseNotification(old)).toMatchObject({ type: "AT", sdiIdentifier: "26", nomeFile: "f.xml" });
   });
 });
 

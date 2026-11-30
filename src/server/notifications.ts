@@ -125,15 +125,11 @@ export async function parseNotification(soapXml: string): Promise<ParsedNotifica
   if (!innerRoot || !msg || typeof msg !== "object") {
     throw new SoapFaultError("Notifica interna incoerente con l'operazione", operation);
   }
-  // AttestazioneTrasmissioneFattura non e' dichiarata in MessaggiTypes_v1.0.xsd (arriva con la v1.1):
-  // in quel caso si fanno solo i controlli strutturali sotto.
-  if (innerRoot !== "AttestazioneTrasmissioneFattura") {
-    const valid = await validateMessaggioXml(innerXml);
-    if (!valid.ok) {
-      throw new SoapFaultError(`Messaggio SdI non valido: ${valid.errors[0] ?? "errore XSD"}`, operation);
-    }
-  } else if (!str(msg.IdentificativoSdI) || !str(msg.NomeFile) || !str(msg.MessageId)) {
-    throw new SoapFaultError("Attestazione di trasmissione incompleta (IdentificativoSdI, NomeFile, MessageId)", operation);
+  // Validazione XSD completa: MessaggiTypes v1.1 (anche AttestazioneTrasmissioneFattura), con ricaduta sulla v1.0
+  // per i messaggi nel formato vecchio (es. NotificaFileNonRecapitabile).
+  const valid = await validateMessaggioXml(innerXml);
+  if (!valid.ok) {
+    throw new SoapFaultError(`Messaggio SdI non valido: ${valid.errors[0] ?? "errore XSD"}`, operation);
   }
   const nomeFile = str(msg.NomeFile) ?? str(fileSdi?.NomeFile) ?? (type === "SE" ? "" : null);
   if (nomeFile === null) throw new SoapFaultError("NomeFile assente", operation);

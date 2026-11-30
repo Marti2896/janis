@@ -184,7 +184,9 @@ Le operazioni di **TrasmissioneFatture** (`RicevutaConsegna`, `NotificaMancataCo
 
 L'elemento nel Body è riconosciuto sia con l'iniziale maiuscola (`RicevutaConsegna`) sia minuscola (`ricevutaConsegna`).
 
-**AttestazioneTrasmissioneFattura** (tipo `AT`, solo flusso PA/FPA12) viene salvata in `sdi_notifications` e porta la fattura in "non consegnata", con la causale "Attestazione di avvenuta trasmissione con impossibilita' di recapito". Lo schema locale `MessaggiTypes_v1.0.xsd` non contiene questo messaggio, quindi Janis non lo valida con l'XSD. Controlla però che ci siano `IdentificativoSdI`, `NomeFile` e `MessageId`. È accettato anche il nome v1.0 dello stesso messaggio, `NotificaFileNonRecapitabile`.
+**AttestazioneTrasmissioneFattura** (tipo `AT`, solo flusso PA/FPA12) viene salvata in `sdi_notifications` e porta la fattura in "non consegnata", con la causale "Attestazione di avvenuta trasmissione con impossibilita' di recapito". Viene validato con l'XSD ufficiale `MessaggiTypes_v1.1.xsd` (in `src/sdi/messaggi/xsd/`), che lo definisce con `HashFileOriginale` e firma obbligatori. È accettato anche il nome v1.0 dello stesso messaggio, `NotificaFileNonRecapitabile`, validato con `MessaggiTypes_v1.0.xsd`.
+
+Tutte le notifiche sono validate con la v1.1 e, se non passano, con la v1.0. Tra le due versioni cambiano solo l'attestazione e il `CodiceDestinatario` (6 caratteri in v1.0, 6–7 in v1.1); RC, NS, MC, NE, DT e SE sono identici.
 
 ```sql
 select type, sdi_identifier, nome_file, destinatario, received_at from sdi_notifications where type = 'AT' order by received_at desc limit 10;
