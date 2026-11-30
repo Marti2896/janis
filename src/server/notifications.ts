@@ -3,6 +3,7 @@ import { XMLParser } from "fast-xml-parser";
 import type { FastifyInstance } from "fastify";
 import type pg from "pg";
 import { validateMessaggioXml } from "../sdi/messaggi/validate.ts";
+import { isInvoiceDelivery, receiveInvoice, soapRispostaRiceviFatture } from "./http/ricezione-fatture.ts";
 
 export type NotificationType = "RC" | "NS" | "MC" | "NE" | "DT" | "SE";
 
@@ -356,8 +357,21 @@ export function registerSdiReceiver(app: FastifyInstance, deps: { pool: pg.Pool;
     if (deps.sdiEnv === "production") {
       return fault(reply, "Ricezione notifiche non abilitata in production");
     }
+    let invoiceDelivery = false;
     try {
-      const n = await parseNotification(typeof req.body === "string" ? req.body : "");
+      const body = typeof req.body === "string" ? req.body : "";
+      // Consegna di una fattura (WSR01): stessa logica del servizio RicezioneFatture, risposta Esito ER01.
+      try {
+        invoiceDelivery = isInvoiceDelivery(soapOperation(body));
+      } catch {
+        /* busta illeggibile: l'errore lo da parseNotification sotto, come prima */
+      }
+      if (invoiceDelivery) {
+        const r = await receiveInvoice(deps.pool, body);
+        req.log.info({ result: r.result, receivedId: r.id, assigned: r.tenantId !== null }, "fattura ricevuta su endpoint trasmissione-fatture");
+        return reply.code(200).type("text/xml; charset=utf-8").send(soapRispostaRiceviFatture);
+      }
+      const n = await parseNotification(body);
       const result = await processNotification(deps.pool, n);
       req.log.info({ result, type: n.type, sdiIdentifier: n.sdiIdentifier }, "notifica SdI elaborata");
       return reply.code(200).type("text/xml; charset=utf-8").send(soapOk);
@@ -365,8 +379,10 @@ export function registerSdiReceiver(app: FastifyInstance, deps: { pool: pg.Pool;
       if (err instanceof SoapFaultError) {
         await deps.pool
           .query(
-            `insert into audit_log (event, entity, entity_id, detail) values ('notification.rejected', 'sdi_notification', $1, $2)`,
+            `insert into audit_log (event, entity, entity_id, detail) values ($1, $2, $3, $4)`,
             [
+              invoiceDelivery ? "received_invoice.rejected" : "notification.rejected",
+              invoiceDelivery ? "received_invoice" : "sdi_notification",
               err.operation ?? "",
               JSON.stringify({
                 motivo: err.message,
