@@ -13,7 +13,7 @@ const { values } = parseArgs({
   },
 });
 
-const TIPI = ["RC", "NS", "MC", "NE", "DT", "SE"] as const;
+const TIPI = ["RC", "NS", "MC", "NE", "DT", "SE", "AT"] as const;
 type Tipo = (typeof TIPI)[number];
 const tipo = TIPI.find((t) => t === values.tipo) as Tipo | undefined;
 if (!tipo || !values.id || !values["nome-file"]) {
